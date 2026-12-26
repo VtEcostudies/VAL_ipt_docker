@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Daily certificate status heartbeat. Prints a one-line VERDICT first, then a
-# row per certbot lineage.
+# Certificate status check, run daily by cron with --quiet. Prints a one-line
+# VERDICT first, then a row per certbot lineage.
 #
 # WHY THIS IS A SCRIPT AND NOT A CRONTAB ONE-LINER:
 #   cron puts the ENTIRE command string into the mail's Subject header. The
@@ -14,7 +14,8 @@
 #
 #   The '|| echo' itself was still necessary and is kept below in script form:
 #   if certbot errors, grep matches nothing, cron mails nothing, and a broken
-#   check is indistinguishable from a healthy one. This script always speaks.
+#   check is indistinguishable from a healthy one. A failed check always
+#   speaks, even with --quiet.
 #
 # WHY 21 DAYS IS THE WARNING THRESHOLD:
 #   Let's Encrypt issues 90-day certs; certbot renews at 30 days remaining.
@@ -23,8 +24,8 @@
 #   failed attempts, which is the moment to look, not after it expires.
 #
 # USAGE:
-#   11_cert_status.sh                 verdict + all lineages   (what cron runs)
-#   11_cert_status.sh --quiet         print ONLY if something is wrong
+#   11_cert_status.sh                 verdict + all lineages
+#   11_cert_status.sh --quiet         print ONLY if something is wrong (what cron runs)
 #   11_cert_status.sh --warn-days N   change the warning threshold
 #
 # Exit: 0 all healthy, 1 warning or expired, 2 the check itself failed.

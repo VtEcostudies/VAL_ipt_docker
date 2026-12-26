@@ -9,8 +9,7 @@
 # TIMES BELOW ARE UTC. The host runs on UTC; you read mail on US Eastern.
 #   02:00 UTC = 22:00 EDT the PREVIOUS day
 #   12:00 UTC = 08:00 EDT the same morning
-# That is why the nightly backup mail has always arrived at 10pm. Heartbeats
-# are scheduled at 12:00 UTC so they land in your inbox at breakfast instead.
+# So a backup alert arrives around 10pm, and a certificate alert at breakfast.
 #
 # GOTCHA when editing: cron treats an unescaped '%' as a newline. Any command
 # using date formatting must escape it -- 'date +\%F', never 'date +%F'.
@@ -19,8 +18,7 @@
 # cron's default PATH is only /usr/bin:/bin. docker-compose and aws are commonly
 # installed to /usr/local/bin, so without this line those calls fail with
 # "command not found" and the job silently does nothing. The cert renewal
-# failing this way for five months, unnoticed, is why the heartbeats below
-# exist -- do not drop these two lines.
+# failed this way for five months, unnoticed -- do not drop these two lines.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -30,13 +28,16 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 #   on exit status alone. Do not add '>' or '>>' redirects to these lines --
 #   that swallows the output and disables all alerting.
 #
-#   TWO KINDS OF MAIL HERE, deliberately:
-#     ALERTS     print only when something is wrong. Silence means healthy.
-#     HEARTBEATS print every day no matter what. Silence means BROKEN.
-#   Alerts alone are not enough: a job that stops running produces no alert,
-#   which is indistinguishable from a job that is fine. That is exactly how the
-#   certificate expired in April 2026 and went unnoticed until August. A
-#   heartbeat that stops arriving is itself the alarm.
+#   EVERYTHING HERE IS AN ALERT: it prints only when something is wrong, plus
+#   one weekly backup digest on Mondays (see the backup job).
+#
+#   The daily status mails (disk, certs, uptime, backup inventory) were removed
+#   on 2026-12-26: the infra board, https://infra.vtecostudies.org, now shows
+#   certificates, uptime, backup age and EC2 status. What to know about that:
+#     - The board sends no mail; somebody has to look at it. That is why the
+#       alerts below stay.
+#     - The board does NOT show disk usage. The backup job alerts when there is
+#       too little room for a backup; otherwise check by hand:  df -h /
 #
 #   PREREQUISITE: cron hands mail to /usr/sbin/sendmail. With no MTA installed
 #   it discards every alert silently. Check with:  ls -l /usr/sbin/sendmail
@@ -71,64 +72,19 @@ MAILTO=kmcfarland@vtecostudies.org,jloomis@vtecostudies.org
 # s3://ipt.backups. Local keeps 7/4/3, S3 keeps 14/8/12; local promotion uses a
 # hard link so weekly and monthly copies cost no extra disk.
 #   - ANY failure prints, so it is mailed the night it happens.
-#   - A successful run is silent here. The daily digest below is what proves
-#     it is still running.
+#   - A successful run is silent, except on Mondays, when it prints a digest
+#     of what exists locally and in S3. For the same digest any time:
+#         sudo ./aws_backups/backup_ipt_data.sh --report
+#     To stop the Monday digest too, add  IPT_DIGEST_DOW=0  above this job.
 #   Run 08_install_backups.sh once before enabling this line.
 # 02:00 UTC = 22:00 EDT previous day.
 0 2 * * * /home/ubuntu/val_ipt/aws_backups/backup_ipt_data.sh
 
-
-# ===========================================================================
-# HEARTBEATS -- these print EVERY day. Their ABSENCE is the alarm.
-# ===========================================================================
-# Everything below inherits the MAILTO above, so both people get every message.
-# That is deliberate: a heartbeat only works if somebody notices it stopped, and
-# one recipient on vacation is one recipient not noticing. Redundant human
-# monitoring is the entire point of a heartbeat.
-#
-# To send heartbeats to a single inbox instead, uncomment the line below --
-# but note it then also captures the cert renewal and uptime probe further
-# down, since a MAILTO applies to every job until the next one.
-#MAILTO=jloomis@vtecostudies.org
-
-# --- disk space -------------------------------------------------------------
-# Filling the root volume takes IPT down and silently breaks the backup, which
-# needs room to build a tarball before uploading it.
-0 12 * * * df -kh /dev/root
-
-# --- certificate expiry -----------------------------------------------------
-# The renewal job below runs weekly; THIS runs daily and reports every lineage
-# certbot knows about with days remaining. It is the check that would have
-# screamed in April, when the cert expired and renewal had been failing
-# silently for a month.
-#
-# This was an inline 'certbot certificates | grep ... || echo "CERT CHECK
-# FAILED"' until 2026-08-31. cron puts the ENTIRE command string in the mail
-# SUBJECT, so every healthy daily mail arrived titled "CERT CHECK FAILED"
-# while the body listed perfectly valid certs. The script name keeps the
-# subject neutral and puts the real verdict on the first line of the body.
-0 12 * * * /home/ubuntu/val_ipt/11_cert_status.sh
-
-# --- uptime probe heartbeat -------------------------------------------------
-# The */30 probe below is an ALERT: silent unless the state changes, because
-# speaking every run would be 48 mails a day per recipient. That silence means
-# you cannot tell "the site is up" from "the probe stopped running" -- the same
-# blind spot that hid the expired certificate.
-# So it also runs once daily with --verbose, which prints unconditionally.
-# One line a day confirming the probe itself is alive.
-0 12 * * * /home/ubuntu/val_ipt/10_ipt_uptime_probe.sh --verbose
-
-# --- backup inventory -------------------------------------------------------
-# Prints the same digest the nightly run emits on Mondays: what exists locally
-# and in S3, newest archive age, free space. Runs at 12:00 UTC, ten hours after
-# the 02:00 backup, so it reflects that night's result.
-#
-# NOTE: on Mondays the nightly run ALSO prints its built-in digest, so you get
-# two similar mails. To suppress the built-in one and rely solely on this line,
-# add  IPT_DIGEST_DOW=0  above the backup job in the ALERTS section (0 never
-# matches 'date +%u', which returns 1-7). Left on by default so that deleting
-# this heartbeat does not silently remove the Monday signal too.
-0 12 * * * /home/ubuntu/val_ipt/aws_backups/backup_ipt_data.sh --report
+# Certificate expiry. --quiet: silent while every certificate is healthy, mails
+# if one is under 21 days or if the check itself fails. Renewal is certbot's own
+# job (next section); this is the alarm for when that stops working.
+# 12:00 UTC = 08:00 EDT.
+0 12 * * * /home/ubuntu/val_ipt/11_cert_status.sh --quiet
 
 
 # ===========================================================================
@@ -149,8 +105,8 @@ MAILTO=kmcfarland@vtecostudies.org,jloomis@vtecostudies.org
 # --standalone, copy the certs for nginx-proxy, start again) existed only
 # because the proxy was a container. It is in git history if ever needed.
 #
-# The ALARM is unchanged: 11_cert_status.sh above mails daily and shouts at
-# 21 days remaining, by which point the timer has failed many times over.
+# The ALARM is 11_cert_status.sh above: it checks daily and mails at 21 days
+# remaining, by which point the timer has failed many times over.
 
 
 # ===========================================================================
